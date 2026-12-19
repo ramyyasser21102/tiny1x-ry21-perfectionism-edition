@@ -27,18 +27,6 @@ impl PowerShellImageService {
         Self { script }
     }
 
-    pub fn restart_as_administrator(
-        &self,
-        executable: &Path,
-        source: &Path,
-    ) -> Result<(), ImageServiceError> {
-        self.run(
-            "RestartAsAdministrator",
-            source,
-            &["-Executable".as_ref(), executable.as_os_str()],
-        )
-    }
-
     fn run<T: DeserializeOwned>(
         &self,
         operation: &str,
@@ -71,7 +59,11 @@ impl PowerShellImageService {
         match serde_json::from_slice(&output.stdout) {
             Ok(Reply::Ok(value)) => Ok(value),
             Ok(Reply::Error(error)) => Err(error),
-            Err(_) => Err(failed(String::from_utf8_lossy(&output.stderr).trim())),
+            Err(error) => Err(failed(format!(
+                "PowerShell gave an unreadable answer ({}, {error}). {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ))),
         }
     }
 }

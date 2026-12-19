@@ -66,6 +66,17 @@ Describe 'Refusing other files' {
         Test-Attached $damagedIso | Should -BeFalse
     }
 
+    It 'does not call a locked ISO damaged' {
+        $lock = [IO.File]::Open($iso, 'Open', 'ReadWrite', 'None')
+        try {
+            $result = Invoke-ImageService '-Operation', 'ReadEditions', '-Path', $iso
+        } finally {
+            $lock.Dispose()
+        }
+        $result.error.kind | Should -Be 'failed'
+        $result.error.message | Should -Not -BeNullOrEmpty
+    }
+
     It 'explains a missing file' {
         $result = Invoke-ImageService '-Operation', 'ReadEditions', '-Path', "$TestDrive\missing.iso"
         $result.error.kind | Should -Be 'failed'
@@ -74,7 +85,7 @@ Describe 'Refusing other files' {
 }
 
 Describe 'Reading the installed build' {
-    It 'asks for administrator rights when it has none, and detaches the ISO' {
+    It 'asks for administrator rights before attaching anything' {
         (Invoke-ImageService '-Operation', 'ReadInstalledBuild', '-Path', $iso, '-Index', '6').error.kind | Should -Be 'needsAdministrator'
         Test-Attached $iso | Should -BeFalse
     }

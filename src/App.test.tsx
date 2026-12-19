@@ -24,13 +24,20 @@ type Backend = {
   restart?: () => unknown
   restartedWith?: string
   chosen?: string | null
+  openDialog?: () => unknown
 }
 
-function startApp({ identify, restart, restartedWith, chosen = isoPath }: Backend) {
+function startApp({
+  identify,
+  restart,
+  restartedWith,
+  chosen = isoPath,
+  openDialog = () => chosen,
+}: Backend) {
   const calls: { command: string; path: unknown }[] = []
   mockIPC((command, payload) => {
     calls.push({ command, path: (payload as { path?: string } | undefined)?.path })
-    if (command === 'plugin:dialog|open') return chosen
+    if (command === 'plugin:dialog|open') return openDialog()
     if (command === 'identify_source') return identify()
     if (command === 'restart_as_administrator') return restart?.()
     if (command === 'source_from_restart') return restartedWith ?? null
@@ -77,6 +84,13 @@ test('opens an extracted folder', async () => {
 
   await screen.findByRole('heading', { name: 'Windows 11' })
   expect(calls).toContainEqual({ command: 'identify_source', path: 'D:\\' })
+})
+
+test('reports a file dialog that does not open', async () => {
+  startApp({ identify: () => windows11, openDialog: () => Promise.reject('The dialog failed') })
+  chooseIso()
+
+  expect((await screen.findByRole('alert')).textContent).toMatch(/The dialog failed/)
 })
 
 test('does nothing when the user cancels the file dialog', async () => {

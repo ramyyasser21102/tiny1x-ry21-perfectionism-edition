@@ -14,7 +14,7 @@ type Source =
   | { status: 'none' }
   | { status: 'reading'; path: string }
   | { status: 'identified'; path: string; image: SourceImage }
-  | { status: 'refused'; path: string; problem: SourceProblem }
+  | { status: 'refused'; path?: string; problem: SourceProblem }
 
 const isSourceProblem = (error: unknown): error is SourceProblem =>
   typeof error === 'object' && error !== null && 'kind' in error
@@ -26,10 +26,11 @@ export function App() {
   const [source, setSource] = useState<Source>({ status: 'none' })
 
   const openSource = useCallback(async (choosePath: () => Promise<string | null>) => {
-    const path = await choosePath()
-    if (path === null) return
-    setSource({ status: 'reading', path })
+    let path: string | undefined
     try {
+      path = (await choosePath()) ?? undefined
+      if (path === undefined) return
+      setSource({ status: 'reading', path })
       setSource({ status: 'identified', path, image: await identifySource(path) })
     } catch (error) {
       setSource({ status: 'refused', path, problem: toProblem(error) })
@@ -54,7 +55,7 @@ export function App() {
           Choose a folder
         </button>
       </div>
-      {source.status !== 'none' && <p className="path">{source.path}</p>}
+      {source.status !== 'none' && source.path && <p className="path">{source.path}</p>}
       <p role="status">{isReading && 'Reading the image…'}</p>
       {source.status === 'identified' && <ImageDetails key={source.path} image={source.image} />}
       {source.status === 'refused' && <Refusal path={source.path} problem={source.problem} />}
@@ -99,10 +100,10 @@ function ImageDetails({ image }: { image: SourceImage }) {
   )
 }
 
-function Refusal({ path, problem }: { path: string; problem: SourceProblem }) {
+function Refusal({ path, problem }: { path?: string; problem: SourceProblem }) {
   const [restartProblem, setRestartProblem] = useState<SourceProblem>()
 
-  const restart = async () => {
+  const restart = async (path: string) => {
     setRestartProblem(undefined)
     try {
       await restartAsAdministrator(path)
@@ -115,8 +116,8 @@ function Refusal({ path, problem }: { path: string; problem: SourceProblem }) {
     <div role="alert" className="refusal">
       <p>{problemMessage(problem)}</p>
       {restartProblem && <p>{problemMessage(restartProblem)}</p>}
-      {problem.kind === 'needsAdministrator' && (
-        <button type="button" onClick={restart}>
+      {problem.kind === 'needsAdministrator' && path && (
+        <button type="button" onClick={() => restart(path)}>
           Restart as administrator
         </button>
       )}

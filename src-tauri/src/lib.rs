@@ -1,4 +1,5 @@
-mod powershell;
+pub mod powershell;
+pub mod restart;
 pub mod source_image;
 
 use std::path::{Path, PathBuf};
@@ -16,15 +17,11 @@ fn identify_source(
 }
 
 #[tauri::command(async)]
-fn restart_as_administrator(
-    app: AppHandle,
-    service: State<PowerShellImageService>,
-    path: &Path,
-) -> Result<(), ImageServiceError> {
+fn restart_as_administrator(app: AppHandle, path: &Path) -> Result<(), ImageServiceError> {
     let executable = std::env::current_exe().map_err(|error| ImageServiceError::Failed {
         message: error.to_string(),
     })?;
-    service.restart_as_administrator(&executable, path)?;
+    restart::restart_as_administrator(&executable, path)?;
     app.exit(0);
     Ok(())
 }

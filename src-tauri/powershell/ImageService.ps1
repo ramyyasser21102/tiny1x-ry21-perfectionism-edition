@@ -1,8 +1,7 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('ReadEditions', 'ReadInstalledBuild', 'RestartAsAdministrator')][string]$Operation,
+    [Parameter(Mandatory)][ValidateSet('ReadEditions', 'ReadInstalledBuild')][string]$Operation,
     [Parameter(Mandatory)][string]$Path,
-    [uint32]$Index,
-    [string]$Executable
+    [uint32]$Index
 )
 
 Set-StrictMode -Version Latest
@@ -11,8 +10,7 @@ $ProgressPreference = 'SilentlyContinue'
 $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 
-$corruptImageCodes = @(0x80070570, 0xC03A0005)
-$cancelledByUser = 1223
+$corruptFileErrorId = 'HRESULT 0x80070570*'
 $largestMetadata = 16MB
 
 function Invoke-WithInstallationImage {
@@ -38,7 +36,8 @@ function Get-SourceDiskImage {
     try {
         Get-DiskImage -ImagePath $Source
     } catch [Microsoft.Management.Infrastructure.CimException] {
-        throw (New-Object IO.InvalidDataException $_.Exception.Message)
+        if ($_.FullyQualifiedErrorId -like $corruptFileErrorId) { throw (New-Object IO.InvalidDataException $_.Exception.Message) }
+        throw
     }
 }
 
@@ -104,7 +103,7 @@ function Assert-Administrator {
 }
 
 function Read-InstalledBuild {
-    param([string]$Image, [uint32]$Edition)
+    param([string]$Image, [uint32]$Index)
     Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -177,34 +176,17 @@ public static class InstalledWindows {
     New-Item -ItemType Directory $workFolder | Out-Null
     try {
         $hive = Join-Path $workFolder 'SOFTWARE'
-        [InstalledWindows]::ExtractFile($Image, $Edition, '\Windows\System32\config\SOFTWARE', $hive, $workFolder)
+        [InstalledWindows]::ExtractFile($Image, $Index, '\Windows\System32\config\SOFTWARE', $hive, $workFolder)
         [uint32][InstalledWindows]::ReadText($hive, 'Microsoft\Windows NT\CurrentVersion', 'CurrentBuild')
     } finally {
         Remove-Item -LiteralPath $workFolder -Recurse -Force
     }
 }
 
-function Restart-AsAdministrator {
-    param([string]$Program, [string]$Source)
-    $argument = '"' + ($Source -replace '(\\+)$', '$1$1') + '"'
-    Start-Process -FilePath $Program -ArgumentList $argument -Verb RunAs
-}
-
-function Get-Win32Error {
-    param([Exception]$Exception)
-    for ($current = $Exception; $current; $current = $current.InnerException) {
-        if ($current -is [ComponentModel.Win32Exception]) { return $current.NativeErrorCode }
-    }
-}
-
 function ConvertTo-Failure {
     param([Exception]$Exception)
-    $win32Error = Get-Win32Error $Exception
-    $isCorrupt = $Exception -is [IO.InvalidDataException] -or
-        ($Exception -is [Microsoft.Management.Infrastructure.CimException] -and $corruptImageCodes -contains [uint32]$Exception.StatusCode)
-    if ($isCorrupt) { return @{ kind = 'notInstallationMedia' } }
+    if ($Exception -is [IO.InvalidDataException]) { return @{ kind = 'notInstallationMedia' } }
     if ($Exception -is [Security.SecurityException]) { return @{ kind = 'needsAdministrator' } }
-    if ($win32Error -eq $cancelledByUser) { return @{ kind = 'administratorRefused' } }
     @{ kind = 'failed'; message = $Exception.GetBaseException().Message }
 }
 
@@ -212,7 +194,6 @@ try {
     $result = switch ($Operation) {
         'ReadEditions' { Invoke-WithInstallationImage $Path { param($image) Read-Editions $image } }
         'ReadInstalledBuild' { Assert-Administrator; Invoke-WithInstallationImage $Path { param($image) Read-InstalledBuild $image $Index } }
-        'RestartAsAdministrator' { Restart-AsAdministrator $Executable $Path }
     }
     if ($Operation -eq 'ReadEditions') { $result = @($result) }
     ConvertTo-Json -InputObject @{ ok = $result } -Depth 4 -Compress

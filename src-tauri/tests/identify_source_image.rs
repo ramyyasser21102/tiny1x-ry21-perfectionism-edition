@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use tiny1x::source_image::{
-    Architecture, EditionFacts, ImageService, ImageServiceError, Notice, Unsupported,
-    WindowsVersion, identify,
+    Architecture, EditionFacts, IdentifyError, ImageService, ImageServiceError, Notice,
+    Unsupported, WindowsVersion, identify,
 };
 
 const X86: u32 = 0;
@@ -14,12 +14,18 @@ struct FakeImageService {
     installed_build: Result<u32, ImageServiceError>,
 }
 
+const PRO_INDEX: u32 = 6;
+
 impl ImageService for FakeImageService {
     fn read_editions(&self, _source: &Path) -> Result<Vec<EditionFacts>, ImageServiceError> {
         self.editions.clone()
     }
 
-    fn read_installed_build(&self, _source: &Path, _index: u32) -> Result<u32, ImageServiceError> {
+    fn read_installed_build(&self, _source: &Path, index: u32) -> Result<u32, ImageServiceError> {
+        assert_eq!(
+            index, PRO_INDEX,
+            "the build must come from the preselected edition"
+        );
         self.installed_build.clone()
     }
 }
@@ -95,7 +101,7 @@ fn an_older_windows_10_with_the_same_metadata_is_refused() {
     let service = FakeImageService {
         installed_build: Ok(19044),
         ..service_with(vec![edition(
-            1,
+            PRO_INDEX,
             "Windows 10 Pro",
             "Professional",
             X64,
@@ -209,5 +215,42 @@ fn a_source_without_editions_is_not_installation_media() {
     assert_eq!(
         identify(&service_with(Vec::new()), source()),
         Err(ImageServiceError::NotInstallationMedia.into())
+    );
+}
+
+#[test]
+fn answers_have_the_shape_the_interface_reads() {
+    let image = identify(
+        &service_with(vec![edition(
+            6,
+            "Windows 11 Pro",
+            "Professional",
+            ARM64,
+            26200,
+        )]),
+        source(),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(image).unwrap(),
+        serde_json::json!({
+            "windows": "11",
+            "architecture": "arm64",
+            "build": 26200,
+            "revision": 6584,
+            "editions": [{ "index": 6, "name": "Windows 11 Pro", "language": "en-US" }],
+            "preselectedEdition": 6,
+            "notices": ["arm64Untested"],
+        })
+    );
+
+    let problem = |error: IdentifyError| serde_json::to_value(error).unwrap();
+    assert_eq!(
+        problem(Unsupported::TooOld { build: 22000 }.into()),
+        serde_json::json!({ "kind": "tooOld", "build": 22000 })
+    );
+    assert_eq!(
+        problem(ImageServiceError::NeedsAdministrator.into()),
+        serde_json::json!({ "kind": "needsAdministrator" })
     );
 }
