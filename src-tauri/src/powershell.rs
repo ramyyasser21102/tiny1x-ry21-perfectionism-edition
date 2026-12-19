@@ -7,7 +7,10 @@ use std::{
 
 use serde::{Deserialize, de::DeserializeOwned};
 
-use crate::source_image::{EditionFacts, ImageService, ImageServiceError};
+use crate::{
+    build_image::{BuildFacts, BuildService, FinishedIso},
+    source_image::{EditionFacts, ImageService, ImageServiceError},
+};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -78,6 +81,89 @@ impl ImageService for PowerShellImageService {
             "ReadInstalledBuild",
             source,
             &["-Index".as_ref(), index.to_string().as_ref()],
+        )
+    }
+}
+
+impl BuildService for PowerShellImageService {
+    fn read_build_facts(
+        &self,
+        source: &Path,
+        output_folder: &Path,
+    ) -> Result<BuildFacts, ImageServiceError> {
+        self.run(
+            "ReadBuildFacts",
+            source,
+            &["-Destination".as_ref(), output_folder.as_ref()],
+        )
+    }
+
+    fn copy_media(
+        &self,
+        source: &Path,
+        media: &Path,
+        logs: &Path,
+    ) -> Result<(), ImageServiceError> {
+        self.run(
+            "CopyMedia",
+            source,
+            &[
+                "-Destination".as_ref(),
+                media.as_ref(),
+                "-LogFolder".as_ref(),
+                logs.as_ref(),
+            ],
+        )
+    }
+
+    fn export_edition(
+        &self,
+        source: &Path,
+        edition: u32,
+        media: &Path,
+        logs: &Path,
+    ) -> Result<(), ImageServiceError> {
+        self.run(
+            "ExportEdition",
+            source,
+            &[
+                "-Index".as_ref(),
+                edition.to_string().as_ref(),
+                "-Destination".as_ref(),
+                media.as_ref(),
+                "-LogFolder".as_ref(),
+                logs.as_ref(),
+            ],
+        )
+    }
+
+    fn create_iso(
+        &self,
+        tool: &Path,
+        media: &Path,
+        iso: &Path,
+        has_bios_boot: bool,
+        logs: &Path,
+    ) -> Result<(), ImageServiceError> {
+        let mut arguments: Vec<&OsStr> = vec![
+            "-Destination".as_ref(),
+            iso.as_ref(),
+            "-Tool".as_ref(),
+            tool.as_ref(),
+            "-LogFolder".as_ref(),
+            logs.as_ref(),
+        ];
+        if has_bios_boot {
+            arguments.push("-HasBiosBoot".as_ref());
+        }
+        self.run("CreateIso", media, &arguments)
+    }
+
+    fn finish_iso(&self, iso: &Path, output: &Path) -> Result<FinishedIso, ImageServiceError> {
+        self.run(
+            "FinishIso",
+            iso,
+            &["-Destination".as_ref(), output.as_ref()],
         )
     }
 }

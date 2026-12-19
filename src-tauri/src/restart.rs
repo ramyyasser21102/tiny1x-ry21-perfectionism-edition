@@ -22,6 +22,7 @@ unsafe extern "system" {
         folder: *const u16,
         show: i32,
     ) -> usize;
+    fn IsUserAnAdmin() -> i32;
 }
 
 pub fn restart_as_administrator(executable: &Path, source: &Path) -> Result<(), ImageServiceError> {
@@ -43,6 +44,10 @@ pub fn restart_as_administrator(executable: &Path, source: &Path) -> Result<(), 
     } else {
         Err(launch_problem(&io::Error::last_os_error()))
     }
+}
+
+pub fn is_administrator() -> bool {
+    unsafe { IsUserAnAdmin() != 0 }
 }
 
 pub fn quoted_argument(argument: &Path) -> OsString {
