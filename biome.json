@@ -1,0 +1,6 @@
+{
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": { "includes": ["**", "!src-tauri", "!draft", "!**/*.md"] },
+  "formatter": { "indentStyle": "space", "lineWidth": 100, "lineEnding": "auto" },
+  "javascript": { "formatter": { "quoteStyle": "single", "semicolons": "asNeeded" } }
+}
