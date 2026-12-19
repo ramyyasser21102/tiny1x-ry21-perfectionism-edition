@@ -2,9 +2,9 @@
 
 ## Context
 
-The project aims to build a heavily modified Windows 10 / 11 with ntdevlabs' tiny11builder,
+The project aims to build a heavily modified Windows 10 / 11 with an existing image builder,
 RustyFiles and other well-suited Windows utilities. Today the folder is not a git repository and
-holds only `draft/`, a 457 MB prebuilt Tiny11Builder 0.2.0. This plan creates the GitHub repo,
+holds only `draft/`, a 457 MB prebuilt reference builder. This plan creates the GitHub repo,
 protects `main`, then configures the mattpocock engineering skills.
 
 Decisions made: public repo, GitHub Issues, default triage labels, `CLAUDE.md`.
@@ -90,7 +90,7 @@ No force push to `main` is attempted as a test: the guard forbids it.
 
 ## Risks and what is left out
 
-- tiny11builder has no license, and its `NOTICE.md` says to confirm permission before public
+- The reference builder has no license, and its `NOTICE.md` says to confirm permission before public
   redistribution. The repo should link to it, not copy its code or binaries. RustyFiles is MIT.
 - Modified Windows images must not be published: Microsoft's terms apply. Publish the build recipe.
 - Left out: a license for this repo (your choice, later), CI, enforced branch names, and any

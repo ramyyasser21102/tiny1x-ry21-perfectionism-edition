@@ -1,6 +1,6 @@
 # tiny1x-ry21-perfectionism-edition
 
-A heavily modified Windows 10 / 11 build, based on tiny11builder, RustyFiles and other Windows utilities.
+A builder that turns an official Windows 10 or 11 ISO into a heavily modified one, with RustyFiles and other chosen apps.
 
 ## Agent skills
 
