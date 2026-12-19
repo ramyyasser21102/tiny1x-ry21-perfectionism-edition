@@ -1,12 +1,14 @@
+pub mod build_image;
 pub mod powershell;
 pub mod restart;
 pub mod source_image;
 
 use std::path::{Path, PathBuf};
 
+use build_image::{BuildError, BuildReport, BuildRequest, BuildStep, StepStatus};
 use powershell::PowerShellImageService;
 use source_image::{IdentifyError, ImageServiceError, SourceImage, identify};
-use tauri::{AppHandle, Manager, State, path::BaseDirectory};
+use tauri::{AppHandle, Manager, State, ipc::Channel, path::BaseDirectory};
 
 #[tauri::command(async)]
 fn identify_source(
@@ -14,6 +16,33 @@ fn identify_source(
     path: &Path,
 ) -> Result<SourceImage, IdentifyError> {
     identify(service.inner(), path)
+}
+
+#[derive(Clone, serde::Serialize)]
+struct StepProgress {
+    step: BuildStep,
+    status: StepStatus,
+}
+
+#[tauri::command(async)]
+fn build_image(
+    service: State<PowerShellImageService>,
+    request: BuildRequest,
+    on_progress: Channel<StepProgress>,
+) -> Result<BuildReport, BuildError> {
+    if !restart::is_administrator() {
+        return Err(ImageServiceError::NeedsAdministrator.into());
+    }
+    build_image::build_image(service.inner(), &request, |step, status| {
+        if let Err(error) = on_progress.send(StepProgress { step, status }) {
+            eprintln!("The build progress could not be shown: {error}");
+        }
+    })
+}
+
+#[tauri::command]
+fn is_administrator() -> bool {
+    restart::is_administrator()
 }
 
 #[tauri::command(async)]
@@ -43,6 +72,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             identify_source,
+            build_image,
+            is_administrator,
             restart_as_administrator,
             source_from_restart
         ])

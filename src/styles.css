@@ -73,3 +73,20 @@ label {
 .refusal p {
   margin-block: 0 0.75rem;
 }
+
+.build {
+  margin-block-start: 1.5rem;
+}
+
+li[data-status="running"] {
+  font-weight: 600;
+}
+
+li[data-status="pending"],
+li[data-status="skipped"] {
+  color: light-dark(#5a6170, #a3aab8);
+}
+
+li[data-status="failed"] {
+  color: light-dark(#b91c1c, #fca5a5);
+}

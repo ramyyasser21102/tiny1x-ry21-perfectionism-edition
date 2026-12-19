@@ -1,7 +1,11 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('ReadEditions', 'ReadInstalledBuild')][string]$Operation,
+    [Parameter(Mandatory)][ValidateSet('ReadEditions', 'ReadInstalledBuild', 'ReadBuildFacts', 'CopyMedia', 'ExportEdition', 'CreateIso', 'FinishIso')][string]$Operation,
     [Parameter(Mandatory)][string]$Path,
-    [uint32]$Index
+    [uint32]$Index,
+    [string]$Destination,
+    [string]$LogFolder,
+    [string]$Tool,
+    [switch]$HasBiosBoot
 )
 
 Set-StrictMode -Version Latest
@@ -12,6 +16,7 @@ $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machi
 
 $corruptFileErrorId = 'HRESULT 0x80070570*'
 $largestMetadata = 16MB
+$driveRootFolders = 'System Volume Information', '$RECYCLE.BIN'
 
 function Invoke-WithInstallationImage {
     param([string]$Source, [scriptblock]$Action)
@@ -183,6 +188,131 @@ public static class InstalledWindows {
     }
 }
 
+function Read-BuildFacts {
+    param([string]$Image, [string]$OutputFolder)
+    $installationImage = Get-Item -LiteralPath $Image -Force
+    $mediaRoot = $installationImage.Directory.Parent.FullName
+    $allFiles = Get-ChildItem -LiteralPath $mediaRoot -Force |
+        Where-Object { $_.Name -notin $driveRootFolders } |
+        Get-ChildItem -Recurse -File -Force |
+        Measure-Object -Property Length -Sum
+    [ordered]@{
+        startedAt = Get-Date -Format 'yyyy-MM-dd HH-mm-ss'
+        freeBytes = Read-FreeSpace $OutputFolder
+        mediaBytes = [long]$allFiles.Sum - $installationImage.Length
+        installationImageBytes = $installationImage.Length
+        isSolid = $installationImage.Extension -eq '.esd'
+        tools = @(
+            Read-Tool 'oscdimg' (Find-IsoTool)
+            Read-Tool 'DISM' "$env:SystemRoot\System32\dismapi.dll"
+        )
+    }
+}
+
+function Read-FreeSpace {
+    param([string]$Folder)
+    Add-Type -TypeDefinition @'
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+public static class Disk {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool GetDiskFreeSpaceEx(string folder, out ulong available, out ulong total, out ulong free);
+
+    public static ulong ReadFreeSpace(string folder) {
+        ulong available, total, free;
+        if (!GetDiskFreeSpaceEx(folder, out available, out total, out free)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return available;
+    }
+}
+'@
+    [Disk]::ReadFreeSpace($Folder)
+}
+
+function Find-IsoTool {
+    $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry32')
+    try {
+        $roots = $registry.OpenSubKey('SOFTWARE\Microsoft\Windows Kits\Installed Roots')
+        if (-not $roots) { return }
+        try {
+            $kit = $roots.GetValue('KitsRoot10')
+        } finally {
+            $roots.Dispose()
+        }
+    } finally {
+        $registry.Dispose()
+    }
+    if (-not $kit) { return }
+    [IO.Path]::Combine($kit, 'Assessment and Deployment Kit\Deployment Tools', $env:PROCESSOR_ARCHITECTURE, 'Oscdimg\oscdimg.exe')
+}
+
+function Read-Tool {
+    param([string]$Name, [string]$File)
+    $facts = [ordered]@{ name = $Name; path = $null; version = @(0, 0, 0, 0); signature = ''; signer = '' }
+    if ([IO.File]::Exists($File)) {
+        $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($File)
+        $signature = Get-AuthenticodeSignature -LiteralPath $File
+        $facts.path = $File
+        $facts.version = @($version.FileMajorPart, $version.FileMinorPart, $version.FileBuildPart, $version.FilePrivatePart)
+        $facts.signature = "$($signature.Status)"
+        if ($signature.SignerCertificate) { $facts.signer = $signature.SignerCertificate.Subject }
+    }
+    $facts
+}
+
+function Copy-Media {
+    param([string]$Image, [string]$Media, [string]$Logs)
+    $mediaRoot = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($Image))
+    $excludedFolders = $driveRootFolders | ForEach-Object { [IO.Path]::Combine($mediaRoot, $_) }
+    & "$env:SystemRoot\System32\robocopy.exe" $mediaRoot $Media /E /COPY:DAT /DCOPY:DAT /A-:R /XJ /XF $Image /XD $excludedFolders /R:2 /W:2 /NP "/UNILOG:$Logs\copy.log" | Out-Null
+    if ([IO.Directory]::Exists($Media)) {
+        @(Get-Item -LiteralPath $Media -Force) + @(Get-ChildItem -LiteralPath $Media -Recurse -Directory -Force) |
+            ForEach-Object { $_.Attributes = $_.Attributes -band -bnot [IO.FileAttributes]::ReadOnly }
+    }
+    if ($LASTEXITCODE -ge 8) { throw "Copying the installation files failed with exit code $LASTEXITCODE. See copy.log." }
+}
+
+function Export-Edition {
+    param([string]$Image, [uint32]$Index, [string]$Media, [string]$Logs)
+    $export = @{
+        SourceImagePath = $Image
+        SourceIndex = $Index
+        DestinationImagePath = "$Media\sources\install.wim"
+        CompressionType = 'Max'
+        CheckIntegrity = $true
+        ScratchDirectory = [IO.Path]::GetDirectoryName($Media)
+        LogPath = "$Logs\export.log"
+    }
+    Export-WindowsImage @export | Out-Null
+}
+
+function New-BootableIso {
+    param([string]$Media, [string]$Iso, [string]$IsoTool, [bool]$HasBiosBoot, [string]$Logs)
+    $entries = @(if ($HasBiosBoot) { 'p0,e,bboot\etfsboot.com' }) + 'pEF,e,befi\microsoft\boot\efisys.bin'
+    foreach ($bootFile in $entries -replace '^\w+,e,b') {
+        if (-not [IO.File]::Exists("$Media\$bootFile")) { throw "The installation files have no $bootFile." }
+    }
+    $arguments = '-m', '-o', '-h', '-u2', '-udfver102', '-lTINY1X', "-bootdata:$($entries.Count)#$($entries -join '#')", '.', $Iso
+    $ErrorActionPreference = 'Continue'
+    Push-Location -LiteralPath $Media
+    try {
+        & $IsoTool $arguments 2>&1 | ForEach-Object { "$_" } | Set-Content -LiteralPath "$Logs\iso.log" -Encoding UTF8
+    } finally {
+        Pop-Location
+    }
+    if ($LASTEXITCODE -ne 0) { throw "oscdimg failed with exit code $LASTEXITCODE. See iso.log." }
+}
+
+function Complete-Iso {
+    param([string]$Iso, [string]$Output)
+    $finished = [ordered]@{
+        sha256 = (Get-FileHash -LiteralPath $Iso -Algorithm SHA256).Hash.ToLowerInvariant()
+        bytes = (Get-Item -LiteralPath $Iso).Length
+    }
+    [IO.File]::Move($Iso, $Output)
+    $finished
+}
+
 function ConvertTo-Failure {
     param([Exception]$Exception)
     if ($Exception -is [IO.InvalidDataException]) { return @{ kind = 'notInstallationMedia' } }
@@ -194,9 +324,15 @@ try {
     $result = switch ($Operation) {
         'ReadEditions' { Invoke-WithInstallationImage $Path { param($image) Read-Editions $image } }
         'ReadInstalledBuild' { Assert-Administrator; Invoke-WithInstallationImage $Path { param($image) Read-InstalledBuild $image $Index } }
+        'ReadBuildFacts' { Invoke-WithInstallationImage $Path { param($image) Read-BuildFacts $image $Destination } }
+        'CopyMedia' { Invoke-WithInstallationImage $Path { param($image) Copy-Media $image $Destination $LogFolder } }
+        'ExportEdition' { Assert-Administrator; Invoke-WithInstallationImage $Path { param($image) Export-Edition $image $Index $Destination $LogFolder } }
+        'CreateIso' { New-BootableIso $Path $Destination $Tool $HasBiosBoot $LogFolder }
+        'FinishIso' { Complete-Iso $Path $Destination }
     }
     if ($Operation -eq 'ReadEditions') { $result = @($result) }
-    ConvertTo-Json -InputObject @{ ok = $result } -Depth 4 -Compress
+    $hasAnswer = $null -ne $result
+    ConvertTo-Json -InputObject @{ ok = if ($hasAnswer) { , $result } else { $null } } -Depth 4 -Compress
 } catch {
     ConvertTo-Json -InputObject @{ error = ConvertTo-Failure $_.Exception } -Compress
 }

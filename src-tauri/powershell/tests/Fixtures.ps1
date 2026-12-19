@@ -79,7 +79,7 @@ public static class ImageFixture {
 
     public static void Capture(string image, string folder, string temporary, bool solid) {
         uint result;
-        var handle = WIMCreateFile(image, 0x40000000, 2, solid ? 0x20000000u : 0u, solid ? 3u : 1u, out result);
+        var handle = WIMCreateFile(image, 0x40000000, 4, solid ? 0x20000000u : 0u, solid ? 3u : 1u, out result);
         Require(handle != IntPtr.Zero);
         try {
             Require(WIMSetTemporaryPath(handle, temporary));
@@ -137,4 +137,19 @@ function Get-FixtureDrive {
 function Test-Attached {
     param([string]$Path)
     (Get-DiskImage -ImagePath $Path).Attached
+}
+
+function Get-BootPlatform {
+    param([string]$Iso)
+    $stream = [IO.File]::OpenRead($Iso)
+    try {
+        $reader = New-Object IO.BinaryReader $stream
+        $stream.Position = 17 * 2048 + 0x47
+        $stream.Position = [long]$reader.ReadUInt32() * 2048
+        $catalog = $reader.ReadBytes(2048)
+        $catalog[1]
+        for ($entry = 64; $catalog[$entry] -in 0x90, 0x91; $entry += 64) { $catalog[$entry + 1] }
+    } finally {
+        $stream.Dispose()
+    }
 }

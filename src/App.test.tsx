@@ -1,10 +1,13 @@
+import type { Channel } from '@tauri-apps/api/core'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, test } from 'vitest'
 import { App } from './App'
+import type { BuildProblem, BuildReport, StepProgress } from './build-image'
 import type { SourceImage, SourceProblem } from './source-image'
 
 const isoPath = 'C:\\isos\\windows.iso'
+const outputPath = 'D:\\built\\windows 11.iso'
 
 const windows11: SourceImage = {
   windows: '11',
@@ -25,6 +28,9 @@ type Backend = {
   restartedWith?: string
   chosen?: string | null
   openDialog?: () => unknown
+  administrator?: boolean
+  output?: string | null
+  build?: (onProgress: (progress: StepProgress) => void) => unknown
 }
 
 function startApp({
@@ -33,10 +39,23 @@ function startApp({
   restartedWith,
   chosen = isoPath,
   openDialog = () => chosen,
+  administrator = true,
+  output = outputPath,
+  build,
 }: Backend) {
-  const calls: { command: string; path: unknown }[] = []
+  const calls: { command: string; path?: unknown; request?: unknown }[] = []
   mockIPC((command, payload) => {
+    if (command === 'build_image') {
+      const { request, onProgress } = payload as {
+        request: unknown
+        onProgress: Channel<StepProgress>
+      }
+      calls.push({ command, request })
+      return build?.((progress) => onProgress.onmessage(progress))
+    }
     calls.push({ command, path: (payload as { path?: string } | undefined)?.path })
+    if (command === 'plugin:dialog|save') return output
+    if (command === 'is_administrator') return administrator
     if (command === 'plugin:dialog|open') return openDialog()
     if (command === 'identify_source') return identify()
     if (command === 'restart_as_administrator') return restart?.()
@@ -155,4 +174,142 @@ test('continues with the same source after restarting', async () => {
 
   await screen.findByRole('heading', { name: 'Windows 11' })
   expect(calls).toContainEqual({ command: 'identify_source', path: isoPath })
+})
+
+const report: BuildReport = {
+  output: outputPath,
+  records: 'D:\\built\\windows 11 2026-12-19 21-44-19',
+  iso: { sha256: 'ba7816bf', bytes: 3 },
+  failure: null,
+  warnings: [],
+}
+
+const startBuild = async () =>
+  fireEvent.click(await screen.findByRole('button', { name: 'Build the ISO' }))
+
+const steps = () => screen.getAllByRole('listitem').map((step) => step.textContent)
+
+test('builds the chosen edition, shows every step and ends with the checksum', async () => {
+  let finish = (_: BuildReport) => {}
+  const calls = startApp({
+    identify: () => windows11,
+    build: (onProgress) => {
+      onProgress({ step: 'copyMedia', status: 'pending' })
+      onProgress({ step: 'exportEdition', status: 'pending' })
+      onProgress({ step: 'copyMedia', status: 'running' })
+      onProgress({ step: 'copyMedia', status: 'completed' })
+      onProgress({ step: 'exportEdition', status: 'running' })
+      return new Promise<BuildReport>((resolve) => {
+        finish = resolve
+      })
+    },
+  })
+  chooseIso()
+  const edition = await screen.findByRole<HTMLSelectElement>('combobox', { name: 'Edition' })
+  fireEvent.change(edition, { target: { value: '1' } })
+  await startBuild()
+
+  await expect
+    .poll(steps)
+    .toEqual(['Copy the installation files: completed', 'Export the edition: running'])
+  expect(calls).toContainEqual({
+    command: 'build_image',
+    request: { source: isoPath, edition: 1, output: outputPath },
+  })
+  for (const name of ['Choose an ISO', 'Choose a folder', 'Build the ISO']) {
+    expect(screen.getByRole<HTMLButtonElement>('button', { name }).disabled).toBe(true)
+  }
+  expect(edition.disabled).toBe(true)
+
+  finish({ ...report, warnings: ['The working files could not be removed'] })
+
+  expect(await screen.findByRole('heading', { name: 'Your ISO is ready' })).toBeTruthy()
+  expect(screen.getByText(outputPath)).toBeTruthy()
+  expect(screen.getByText('ba7816bf')).toBeTruthy()
+  expect(screen.getByText(report.records)).toBeTruthy()
+  expect(screen.getByText('The working files could not be removed')).toBeTruthy()
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Choose an ISO' }).disabled).toBe(
+    false,
+  )
+})
+
+test('names the step that failed and where the logs are', async () => {
+  startApp({
+    identify: () => windows11,
+    build: (onProgress) => {
+      onProgress({ step: 'createIso', status: 'failed' })
+      onProgress({ step: 'finishIso', status: 'skipped' })
+      return { ...report, iso: null, failure: { step: 'createIso', message: 'oscdimg broke' } }
+    },
+  })
+  chooseIso()
+  await startBuild()
+
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toMatch(/Create the bootable ISO.*oscdimg broke/)
+  expect(alert.textContent).toContain(report.records)
+  expect(steps()).toEqual(['Create the bootable ISO: failed', 'Check and save the ISO: skipped'])
+})
+
+test('asks for administrator rights before the output file', async () => {
+  const calls = startApp({ identify: () => windows11, administrator: false })
+  chooseIso()
+  await startBuild()
+
+  expect((await screen.findByRole('alert')).textContent).toMatch(/building.*administrator/i)
+  expect(calls.some(({ command }) => command === 'plugin:dialog|save')).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: 'Restart as administrator' }))
+  await expect
+    .poll(() => calls)
+    .toContainEqual({ command: 'restart_as_administrator', path: isoPath })
+})
+
+test('explains a refused administrator prompt before a build', async () => {
+  startApp({
+    identify: () => windows11,
+    administrator: false,
+    restart: refuse({ kind: 'administratorRefused' }),
+  })
+  chooseIso()
+  await startBuild()
+  fireEvent.click(await screen.findByRole('button', { name: 'Restart as administrator' }))
+
+  expect(await screen.findByText(/ISO cannot be built/i)).toBeTruthy()
+})
+
+test('does not build when the user cancels the save dialog', async () => {
+  const calls = startApp({ identify: () => windows11, output: null })
+  chooseIso()
+  await startBuild()
+
+  await expect.poll(() => calls.some((call) => call.command === 'plugin:dialog|save')).toBe(true)
+  await expect
+    .poll(() => screen.getByRole<HTMLButtonElement>('button', { name: 'Build the ISO' }).disabled)
+    .toBe(false)
+  expect(calls.some((call) => call.command === 'build_image')).toBe(false)
+})
+
+const GIB = 1024 ** 3
+
+test.each<[BuildProblem, RegExp]>([
+  [{ kind: 'outputExists' }, /already exists.*another name/i],
+  [{ kind: 'outputInvalid' }, /Built Image.*\.iso/],
+  [{ kind: 'outputInsideSource' }, /Built Image outside the source folder/],
+  [{ kind: 'editionMissing' }, /edition/i],
+  [{ kind: 'notEnoughSpace', needed: 15 * GIB, free: 2.5 * GIB }, /15\.0 GB.*2\.5 GB/],
+  [{ kind: 'toolMissing', tool: 'oscdimg' }, /Deployment Tools.*Windows ADK/i],
+  [{ kind: 'toolMissing', tool: 'DISM' }, /Windows.*DISM \/Online/i],
+  [{ kind: 'toolUntrusted', tool: 'oscdimg' }, /signature.*Windows ADK/i],
+  [
+    { kind: 'toolOutdated', tool: 'oscdimg', version: '2.55.0.0', needed: '2.56.0.0' },
+    /2\.55\.0\.0.*2\.56\.0\.0.*Windows ADK/i,
+  ],
+  [{ kind: 'tooOld', build: 22000 }, /build 22000 is too old/i],
+  [{ kind: 'failed', message: 'The drive is gone' }, /could not start.*The drive is gone/i],
+])('explains why a build cannot start: %o', async (problem, explanation) => {
+  startApp({ identify: () => windows11, build: () => Promise.reject(problem) })
+  chooseIso()
+  await startBuild()
+
+  expect((await screen.findByRole('alert')).textContent).toMatch(explanation)
 })

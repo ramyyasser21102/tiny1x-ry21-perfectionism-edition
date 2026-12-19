@@ -19,6 +19,11 @@ export type SourceProblem =
   | { kind: 'needsAdministrator' | 'administratorRefused' | 'notInstallationMedia' }
   | { kind: 'failed'; message: string }
 
+export const toProblem = <Problem = SourceProblem>(error: unknown): Problem | SourceProblem =>
+  typeof error === 'object' && error !== null && 'kind' in error
+    ? (error as Problem)
+    : { kind: 'failed', message: String(error) }
+
 export const chooseIso = () =>
   open({ multiple: false, filters: [{ name: 'Windows ISO', extensions: ['iso'] }] })
 
